@@ -160,6 +160,8 @@ class LogicTest {
         for (k in needed) assertTrue("setup is missing $k", src.contains("\"$k\""))
         // The early-cut-off turn tuning must stay off by default (it broke the conversation).
         assertTrue(src.contains("val quickTurns: Boolean = false"))
+        // The native-audio model must be told not to think before speaking (the long pauses).
+        assertTrue(src.contains("\"thinkingConfig\"") && src.contains("\"thinkingBudget\", 0"))
         JSONObject("{}") // org.json is the real one here
     }
 }

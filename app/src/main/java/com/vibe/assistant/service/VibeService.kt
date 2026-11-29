@@ -103,6 +103,9 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             private set
 
         /** Tools during which Vibe itself is working the screen. */
+        /** Models whose quota ran out, and until when to skip them (this run of the app). */
+        private val quotaUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
         private val SCREEN_TOOLS = setOf(
             "do_task", "tap_on", "type_text", "scroll_screen", "whatsapp_message",
             "send_voice_message", "youtube_play",
@@ -167,6 +170,8 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
     // The shorter end-of-speech wait cut people off mid-sentence; the server's own
     // turn detection (what v0.1 used) understands the whole sentence. Kept off.
     private var useQuick = false
+    /** Ask the native-audio model not to think first; dropped if the server refuses it. */
+    private var noThink = true
     private val triedModels = mutableSetOf<String>()
     @Volatile private var lastActivity = 0L
     private var wakeLock: PowerManager.WakeLock? = null
@@ -383,6 +388,7 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
         keyInUrl = false
         useSearch = Prefs.googleSearch
         useQuick = true // now only "calm start" (see connect); never the old early cut-off
+        noThink = true
         waitingForNet = false
         triedModels.clear()
         resumeHandle = null
@@ -442,7 +448,7 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             wantGate -> " (Voice Lock)"
             else -> ""
         })
-        connect(Prefs.model)
+        connect(firstModel())
         main.removeCallbacks(tick)
         main.postDelayed(tick, 250)
     }
@@ -458,6 +464,9 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
         client?.close()
         dropReply = false
         val screen = VibeAccessibility.isEnabled(this)
+        if (VibeAccessibility.instance == null && VibeAccessibility.isSwitchedOn(this)) {
+            VibeBus.event("⚠️ Accessibility-তে Vibe 'On' দেখালেও ফোন সেটা বন্ধ করে রেখেছে — Vibe বন্ধ করে আবার চালু করো")
+        }
         val talkOnly = Prefs.talkOnly
         VibeBus.event(
             "সংযোগ: ${model.removePrefix("models/")}, " +
@@ -479,7 +488,21 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             quickTurns = false,
             // Dropped automatically (useQuick=false) if the server ever refuses the setting.
             calmStart = useQuick && Prefs.nearVoice && Prefs.nearVoiceStrong && !manual,
+            noThinking = noThink && "native-audio" in model,
         ).also { it.connect() }
+    }
+
+    /**
+     * The chosen model, unless its quota ran out a little while ago: then straight to
+     * the next one, instead of being refused again on every connect (≈2 s each time).
+     */
+    private fun firstModel(): String {
+        val now = SystemClock.elapsedRealtime()
+        val ok = { m: String -> (quotaUntil[m] ?: 0L) < now }
+        if (ok(Prefs.model)) return Prefs.model
+        val next = Prefs.liveModels.firstOrNull(ok) ?: return Prefs.model
+        triedModels += Prefs.model
+        return next
     }
 
     /** Mic thread. */
@@ -850,6 +873,7 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
                         connect(c.model)
                     }
                     next != null -> {
+                        quotaUntil[c.model] = SystemClock.elapsedRealtime() + 60 * 60_000L
                         VibeBus.event("${c.model.removePrefix("models/")}-এর লিমিট শেষ — অন্য মডেলে যাচ্ছি")
                         VibeBus.status.value = "অন্য মডেলে চেষ্টা করছি…"
                         connect(next)
@@ -866,6 +890,12 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             !wasReady && useQuick && ("realtime_input_config" in r || "sensitivity" in r ||
                 "activity_detection" in r || "realtimeinputconfig" in r) -> {
                 useQuick = false
+                connect(c.model)
+            }
+
+            !wasReady && noThink && ("thinking" in r) -> {
+                noThink = false
+                VibeBus.event("এই মডেল thinking বন্ধ নেয় না — আগের মতো চলছি")
                 connect(c.model)
             }
 

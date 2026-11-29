@@ -28,7 +28,7 @@ class PhoneAgent(private val ctx: Context) {
 
     suspend fun run(goal: String, maxSteps: Int = 18, onStep: (String) -> Unit = {}): String {
         val acc = VibeAccessibility.instance
-            ?: return "error: স্ক্রিন কন্ট্রোল বন্ধ। ফোনের Settings → Accessibility → Vibe চালু করতে হবে।"
+            ?: return "error: স্ক্রিন কন্ট্রোল বন্ধ। " + (VibeAccessibility.offReason(ctx) ?: "")
         val doneSteps = mutableListOf<String>()
         var lastText = ""
         var stuck = 0

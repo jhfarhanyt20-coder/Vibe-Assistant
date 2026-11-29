@@ -44,6 +44,7 @@ class GeminiLiveClient(
     val quickTurns: Boolean = false,
     /** Less eager to decide that speech started (distant voices, noise). */
     val calmStart: Boolean = false,
+    private val noThinking: Boolean = false,
 ) {
     data class ToolCall(val id: String, val name: String, val args: JSONObject)
 
@@ -169,6 +170,9 @@ class GeminiLiveClient(
     private fun setupJson(): String {
         val gen = JSONObject()
             .put("responseModalities", JSONArray().put("AUDIO"))
+            // The 2.5 native-audio model "thinks" before it speaks by default (dynamic
+            // thinking) — that is the 5-14 s pauses. A voice assistant must answer at once.
+            .apply { if (noThinking) put("thinkingConfig", JSONObject().put("thinkingBudget", 0)) }
             .put(
                 "speechConfig", JSONObject().put(
                     "voiceConfig", JSONObject().put(

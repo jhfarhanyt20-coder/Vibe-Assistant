@@ -42,10 +42,27 @@ class VibeAccessibility : AccessibilityService() {
         @Volatile var instance: VibeAccessibility? = null
             private set
 
-        fun isEnabled(ctx: Context): Boolean {
-            val want = ComponentName(ctx, VibeAccessibility::class.java).flattenToString()
+        /** Turned on in the phone's Accessibility settings (short or long name form). */
+        fun isSwitchedOn(ctx: Context): Boolean {
+            val want = ComponentName(ctx, VibeAccessibility::class.java)
             val on = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
-            return on.split(':').any { it.equals(want, ignoreCase = true) } || instance != null
+            return on.split(':').any { ComponentName.unflattenFromString(it.trim()) == want }
+        }
+
+        fun isEnabled(ctx: Context): Boolean = instance != null || isSwitchedOn(ctx)
+
+        /**
+         * Why screen control can't be used right now, for the model to tell the user — or
+         * null if it works. The switch can show "On" while Android (MIUI and other phones
+         * that kill apps) has stopped the service: then turning it off and on fixes it.
+         */
+        fun offReason(ctx: Context): String? = when {
+            instance != null -> null
+            isSwitchedOn(ctx) -> "Vibe is switched ON in Accessibility, but the phone has stopped the service " +
+                "(this happens on Xiaomi/MIUI and other phones after an update or when apps are cleaned). " +
+                "Tell the user: open Settings → Accessibility → Vibe, turn it OFF and then ON again; on Xiaomi also " +
+                "turn on Autostart for Vibe and set Battery saver to 'No restrictions'."
+            else -> "Screen control (Accessibility) is off. Ask the user to turn on Vibe in Settings → Accessibility."
         }
     }
 
@@ -56,6 +73,7 @@ class VibeAccessibility : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        com.vibe.assistant.core.VibeBus.event("স্ক্রিন কন্ট্রোল (Accessibility) যুক্ত হয়েছে")
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
