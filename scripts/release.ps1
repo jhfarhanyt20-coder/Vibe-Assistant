@@ -30,6 +30,10 @@ New-Item -ItemType Directory -Force (Join-Path $root "dist") | Out-Null
 $apk = Join-Path $root "dist\Vibe-v$Version.apk"
 Copy-Item (Join-Path $root "app\build\outputs\apk\debug\app-debug.apk") $apk -Force
 
+# update.json: phones read the newest versionCode from here (3 behind = must update).
+$updateJson = "{`"version`":`"$Version`",`"code`":$code}"
+[System.IO.File]::WriteAllText((Join-Path $root "update.json"), $updateJson, (New-Object System.Text.UTF8Encoding $false))
+
 if (-not $Notes) { $Notes = "Vibe v$Version" }
 # git and gh print progress on stderr; in Windows PowerShell that must not count as failure.
 $ErrorActionPreference = "Continue"

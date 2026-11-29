@@ -75,6 +75,36 @@ class MainActivity : ComponentActivity() {
         if (Prefs.apiKey == null) showSetup() else showHome()
     }
 
+    private var mustUpdateDialog: android.app.AlertDialog? = null
+
+    /** Three updates missed: Vibe will not run until it is updated. The dialog can't be dismissed. */
+    private fun showUpdateRequired() {
+        val U = com.vibe.assistant.update.Updater
+        if (!U.updateRequired(this)) {
+            mustUpdateDialog?.dismiss()
+            mustUpdateDialog = null
+            return
+        }
+        if (mustUpdateDialog?.isShowing == true) return
+        mustUpdateDialog = Flows.dialog(this)
+            .setTitle("আপডেট করতেই হবে")
+            .setMessage("Vibe-এর ${U.behind(this)}টা নতুন ভার্সন এসেছে (সবচেয়ে নতুন ${Prefs.latestName}), কিন্তু এই ফোনে আপডেট " +
+                "হয়নি। আপডেট না করা পর্যন্ত Vibe কাজ করবে না।")
+            .setCancelable(false)
+            .setPositiveButton("এখনই আপডেট করো", null)
+            .create()
+            .apply {
+                setOnShowListener {
+                    getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        U.checkNow(this@MainActivity)
+                        android.widget.Toast.makeText(this@MainActivity,
+                            "নামানো শুরু হয়েছে — শেষ হলে Install চাপো", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+                show()
+            }
+    }
+
     override fun onResume() {
         super.onResume()
         if (Prefs.apiKey == null) return
@@ -82,6 +112,7 @@ class MainActivity : ComponentActivity() {
         startBackground()
         com.vibe.assistant.update.Updater.autoCheck(this, onOpen = true)
         if (::updateCard.isInitialized) renderUpdate()
+        showUpdateRequired()
         // "Hey Vibe" is on by default: fetch its offline model in the background the
         // first time, with no prompt. Progress shows under the orb.
         if (Prefs.wakeEnabled && Flows.hasMic(this) &&

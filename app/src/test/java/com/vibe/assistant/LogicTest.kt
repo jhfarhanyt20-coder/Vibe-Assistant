@@ -152,6 +152,20 @@ class LogicTest {
         }
     }
 
+    @Test fun longJobsRunInTheBackgroundOnly() {
+        val all = ToolSpecs.all(true, background = true)
+        val behavior = (0 until all.length()).associate {
+            all.getJSONObject(it).getString("name") to all.getJSONObject(it).optString("behavior")
+        }
+        for (n in ToolSpecs.BACKGROUND) assertEquals("$n should be background", "NON_BLOCKING", behavior[n])
+        // Calls must wait for the call to really start, so they stay blocking.
+        assertEquals("", behavior["call_contact"])
+        assertEquals("", behavior["send_sms"])
+        // Without the flag nothing is background.
+        val plain = ToolSpecs.all(true)
+        assertTrue((0 until plain.length()).none { plain.getJSONObject(it).has("behavior") })
+    }
+
     @Test fun setupMessageShapeMatchesTheLiveApi() {
         // The exact keys the app sends in its first message (see GeminiLiveClient.setupJson).
         val needed = listOf("model", "generationConfig", "systemInstruction", "inputAudioTranscription",

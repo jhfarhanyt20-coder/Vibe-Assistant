@@ -177,6 +177,8 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
     private var useQuick = false
     /** Ask the native-audio model not to think first; dropped if the server refuses it. */
     private var noThink = true
+    /** Long jobs run in the background (NON_BLOCKING); dropped if the server refuses it. */
+    private var asyncTools = true
     private val triedModels = mutableSetOf<String>()
     @Volatile private var lastActivity = 0L
     private var wakeLock: PowerManager.WakeLock? = null
@@ -383,6 +385,13 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             VibeBus.setState(VState.ERROR)
             return
         }
+        if (com.vibe.assistant.update.Updater.updateRequired(this)) {
+            VibeBus.status.value = "Vibe-এর ${com.vibe.assistant.update.Updater.behind(this)}টা আপডেট বাকি — আপডেট না করলে চলবে না"
+            VibeBus.setState(VState.ERROR)
+            DeviceActions.launch(this, Intent(this, com.vibe.assistant.ui.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
         val key = Prefs.apiKey
         if (key.isNullOrBlank()) {
             VibeBus.status.value = "আগে Gemini API key দাও"
@@ -398,6 +407,7 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
         useSearch = Prefs.googleSearch
         useQuick = true // now only "calm start" (see connect); never the old early cut-off
         noThink = true
+        asyncTools = true
         waitingForNet = false
         triedModels.clear()
         resumeHandle = null
@@ -493,7 +503,7 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             resumeHandle = resumeHandle,
             listener = this,
             keyInUrl = keyInUrl,
-            tools = if (talkOnly) org.json.JSONArray() else ToolSpecs.all(screen),
+            tools = if (talkOnly) org.json.JSONArray() else ToolSpecs.all(screen, background = asyncTools),
             googleSearch = !talkOnly && useSearch,
             manualTurns = manual,
             quickTurns = false,
@@ -813,7 +823,9 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             // The model often calls a tool before saying anything, and the tool can take
             // seconds (unlock, making a voice note). Say "ঠিক আছে" at once, in Vibe's own
             // voice, so you know it heard you.
-            if (measuring && calls.none { it.name in NO_ACK }) {
+            // (Background jobs don't need it: Gemini answers at once and keeps talking.)
+            val background = asyncTools && calls.all { it.name in ToolSpecs.BACKGROUND }
+            if (measuring && !background && calls.none { it.name in NO_ACK }) {
                 ackPcm?.let { pcm ->
                     measuring = false
                     speaker?.enqueue(pcm)
@@ -829,6 +841,14 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
                     client?.sendToolResponse(call.id, call.name, JSONObject().put("result",
                         "ALREADY IN PROGRESS: this exact action is still running from your earlier call. Do NOT call it " +
                             "again; wait for that result and tell the user only what it says."))
+                    continue
+                }
+                // One screen job at a time: two agents tapping the same screen would wreck both.
+                if (call.name in SCREEN_TOOLS && screenCalls.isNotEmpty()) {
+                    VibeBus.event("আরেকটা স্ক্রিনের কাজ চলছে — নতুনটা পরে")
+                    client?.sendToolResponse(call.id, call.name, JSONObject().put("result",
+                        "BUSY: another screen task is still running (${screenCalls.values.joinToString()}). Tell the user " +
+                            "you'll do this right after it finishes, wait for that result, then call this again."))
                     continue
                 }
                 runningCalls += sig
@@ -862,6 +882,9 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
                     toolJobs.remove(call.id)
                     lastActivity = SystemClock.elapsedRealtime()
                     val live = client
+                    // A background job's result waits until Gemini is not speaking, so it never
+                    // cuts you off mid-sentence, and is then told straight away.
+                    if (asyncTools && call.name in ToolSpecs.BACKGROUND) result.put("scheduling", "WHEN_IDLE")
                     if (live != null && live.ready) live.sendToolResponse(call.id, call.name, result)
                 }
                 toolJobs[call.id] = job
@@ -940,6 +963,12 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             !wasReady && useQuick && ("realtime_input_config" in r || "sensitivity" in r ||
                 "activity_detection" in r || "realtimeinputconfig" in r) -> {
                 useQuick = false
+                connect(c.model)
+            }
+
+            !wasReady && asyncTools && ("behavior" in r || "non_blocking" in r) -> {
+                asyncTools = false
+                VibeBus.event("এই মডেল কাজ পেছনে চালাতে দেয় না — আগের মতো চলছি")
                 connect(c.model)
             }
 

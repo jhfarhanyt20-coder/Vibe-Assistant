@@ -291,11 +291,51 @@ class VibeAccessibility : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         mark()
-        val ok = n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        var ok = n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) && hasText(n, text)
+        if (!ok) {
+            // Some apps (web pages, games, custom boxes) ignore "set text": paste it, as a
+            // person would long-press → Paste.
+            try {
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("vibe", text))
+                n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                ok = n.performAction(AccessibilityNodeInfo.ACTION_PASTE) && hasText(n, text)
+            } catch (_: Exception) {}
+        }
         if (ok && submit && Build.VERSION.SDK_INT >= 30) {
             n.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
         return ok
+    }
+
+    /** The box really shows the text now (password boxes hide it — trust those). */
+    private fun hasText(n: AccessibilityNodeInfo, text: String): Boolean {
+        n.refresh()
+        if (n.isPassword) return true
+        val now = n.text?.toString() ?: return false
+        return now.contains(text.take(24).trim())
+    }
+
+    /**
+     * A finger swipe inside one area (a share-sheet row, a photo, a carousel, a list)
+     * or the whole screen when [area] is null; [small] moves a little, like a careful thumb.
+     */
+    fun swipeIn(area: Rect?, direction: String, small: Boolean = false): Boolean {
+        val m = resources.displayMetrics
+        val box = area?.takeIf { it.width() > 40 && it.height() > 40 } ?: Rect(0, 0, m.widthPixels, m.heightPixels)
+        val cx = box.exactCenterX()
+        val cy = box.exactCenterY()
+        val f = if (small) 0.2f else 0.36f
+        val dx = box.width() * f
+        val dy = box.height() * f
+        val ms = if (small) 260L else 320L
+        return when (direction) {
+            "up" -> gesture(cx, cy + dy, cx, cy - dy, ms)
+            "down" -> gesture(cx, cy - dy, cx, cy + dy, ms)
+            "left" -> gesture(cx + dx, cy, cx - dx, cy, ms)
+            "right" -> gesture(cx - dx, cy, cx + dx, cy, ms)
+            else -> false
+        }
     }
 
     fun scroll(n: AccessibilityNodeInfo?, down: Boolean): Boolean {
@@ -329,7 +369,6 @@ class VibeAccessibility : AccessibilityService() {
      * back on a thread of its own, so this is safe to call from any thread.
      */
     private fun gesture(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
-        mark()
         val p = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
@@ -337,6 +376,36 @@ class VibeAccessibility : AccessibilityService() {
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(p, 0, ms))
             .build()
+        return perform(g, ms)
+    }
+
+    /** Two quick taps on one spot (zoom a photo or map, like a post). */
+    fun doubleTapAt(x: Float, y: Float): Boolean {
+        val p = Path().apply { moveTo(x, y); lineTo(x, y) }
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p, 0, 50))
+            .addStroke(GestureDescription.StrokeDescription(p, 140, 50))
+            .build()
+        return perform(g, 190)
+    }
+
+    /**
+     * Press, HOLD until the item is picked up, then move it and let go — moving an
+     * icon, reordering a list, a slider or seek bar. A plain swipe starts moving at
+     * once, which apps read as scrolling, so the hold is a stroke of its own that the
+     * move then continues.
+     */
+    fun drag(x1: Float, y1: Float, x2: Float, y2: Float, holdMs: Long = 650): Boolean {
+        val hold = Path().apply { moveTo(x1, y1); lineTo(x1, y1) }
+        val first = GestureDescription.StrokeDescription(hold, 0, holdMs, true)
+        if (!perform(GestureDescription.Builder().addStroke(first).build(), holdMs)) return false
+        val move = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        val second = first.continueStroke(move, 0, 700, false)
+        return perform(GestureDescription.Builder().addStroke(second).build(), 700)
+    }
+
+    private fun perform(g: GestureDescription, ms: Long): Boolean {
+        mark()
         val latch = java.util.concurrent.CountDownLatch(1)
         var done = false
         // Vibe's own finger must get through the shield that blocks the user's.

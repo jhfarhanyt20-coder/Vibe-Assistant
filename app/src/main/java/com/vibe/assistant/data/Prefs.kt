@@ -169,6 +169,15 @@ object Prefs {
         get() = sp.getLong("update_dl_id", -1L)
         set(v) = sp.edit().putLong("update_dl_id", v).apply()
 
+    /** versionCode of the newest published Vibe (from update.json), remembered offline. */
+    var latestCode: Long
+        get() = sp.getLong("latest_code", 0L)
+        set(v) = sp.edit().putLong("latest_code", v).apply()
+
+    var latestName: String
+        get() = sp.getString("latest_name", "") ?: ""
+        set(v) = sp.edit().putString("latest_name", v).apply()
+
     var updateVersion: String
         get() = sp.getString("update_version", "") ?: ""
         set(v) = sp.edit().putString("update_version", v).apply()

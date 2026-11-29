@@ -22,7 +22,13 @@ object ToolSpecs {
     private fun fn(name: String, desc: String, params: JSONObject? = null) =
         JSONObject().put("name", name).put("description", desc).apply { params?.let { put("parameters", it) } }
 
-    fun all(screenControl: Boolean): JSONArray {
+    /**
+     * Jobs that take many seconds. Declared NON_BLOCKING when [background] is on: Gemini
+     * hands them to the screen agent and keeps talking; the result comes back later.
+     */
+    val BACKGROUND = setOf("do_task", "take_photo", "send_voice_message", "whatsapp_message")
+
+    fun all(screenControl: Boolean, background: Boolean = false): JSONArray {
         val list = mutableListOf(
             fn("find_contact", "Search the phone's contacts by name. Returns matching names and numbers.",
                 obj("name" to str("Name as the user said it"), required = listOf("name"))),
@@ -100,21 +106,26 @@ object ToolSpecs {
                     required = listOf("fact"))),
             fn("forget", "Remove facts from long-term memory that mention the given text.",
                 obj("about" to str("What to forget"), required = listOf("about"))),
-            fn("end_conversation", "End the conversation and go back to sleep (after saying bye)."),
+            fn("end_conversation", "Go silent: end the conversation and go back to waiting for \"হেই Vibe\". " +
+                "Call it right away when the user says মিউট হও / চুপ করো / চুপ থাকো / বন্ধ হয়ে যাও / ঘুমাও / mute / bye."),
         )
         if (screenControl) {
             list += fn("look_at_screen", "SEE the screen: takes a screenshot and shows it to you as an image. " +
                 "Use when the user says 'দেখো তো', 'স্ক্রিনে কী আছে', asks about a picture, video, game or anything visual.")
             list += fn("share_screen", "Start or stop LIVE screen sharing, like Gemini Live: while on, you keep " +
                 "receiving the phone screen as images whenever it changes, so you can watch and talk about it. " +
-                "Turn on when the user says 'আমার স্ক্রিন দেখো' / 'স্ক্রিন শেয়ার'; off when they say stop.",
+                "Turn on ONLY when the user explicitly asks (\"স্ক্রিন শেয়ার করো\" / \"আমার স্ক্রিন দেখো\"), never by yourself; off when they say stop.",
                 obj("on" to bool("true = start, false = stop"), required = listOf("on")))
             list += fn("do_task", "The ONLY way to do anything inside apps: Vibe's screen agent opens, taps, types, " +
-                "scrolls and checks the screen itself (with the screen shared), for whole jobs and single steps alike — " +
+                "scrolls and checks the screen itself, for whole jobs and single steps alike — " +
                 "e.g. 'send \"I am coming\" to Rahim on Messenger', 'scroll down', 'open the second video'. " +
                 "Give a complete, specific goal. Returns what was done (VERIFIED) or why not.",
                 obj("goal" to str("The full goal, with names and exact text"), required = listOf("goal")))
+            list += fn("take_photo", "Take a photo with the phone's camera right now (opens the camera and presses " +
+                "the shutter once, then checks a new photo was taken).",
+                obj("camera" to enum("Which camera", "back", "front")))
         }
+        if (background) list.filter { it.optString("name") in BACKGROUND }.forEach { it.put("behavior", "NON_BLOCKING") }
         return JSONArray(list)
     }
 }

@@ -58,6 +58,45 @@ object Updater {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Missing this many updates in a row stops Vibe until it is updated. */
+    const val MAX_BEHIND = 3
+
+    @Suppress("DEPRECATION")
+    fun currentCode(ctx: Context): Long = try {
+        val p = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        if (android.os.Build.VERSION.SDK_INT >= 28) p.longVersionCode else p.versionCode.toLong()
+    } catch (_: Exception) {
+        0L
+    }
+
+    /** How many published versions this phone is behind (from the last check; works offline). */
+    fun behind(ctx: Context): Long = (Prefs.latestCode - currentCode(ctx)).coerceAtLeast(0)
+
+    fun updateRequired(ctx: Context): Boolean = behind(ctx) >= MAX_BEHIND
+
+    /**
+     * Reads update.json (written by the release script) for the newest versionCode.
+     * Always runs, even with auto-update off, because missing three updates blocks Vibe.
+     */
+    suspend fun refreshLatestCode() = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url("https://raw.githubusercontent.com/$REPO/main/update.json")
+                .header("User-Agent", "Vibe-Updater")
+                .header("Cache-Control", "no-cache")
+                .build()
+            Http.rest.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return@use
+                val o = JSONObject(r.body?.string().orEmpty())
+                val code = o.optLong("code", 0L)
+                if (code > Prefs.latestCode) {
+                    Prefs.latestCode = code
+                    Prefs.latestName = o.optString("version")
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
     fun currentVersion(ctx: Context): String = try {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "0"
     } catch (_: Exception) {
@@ -156,7 +195,8 @@ object Updater {
      * only every few hours.
      */
     fun autoCheck(ctx: Context, onOpen: Boolean = false) {
-        if (!Prefs.autoUpdate) return
+        scope.launch { refreshLatestCode() }
+        if (!Prefs.autoUpdate && !updateRequired(ctx)) return
         val since = System.currentTimeMillis() - Prefs.lastUpdateCheck
         if (since < (if (onOpen) 60_000L else CHECK_EVERY_MS)) {
             // Nothing new to ask GitHub, but a finished download may still be waiting to install.
