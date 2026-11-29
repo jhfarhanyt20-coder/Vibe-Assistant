@@ -63,7 +63,9 @@ object VoiceNote {
         val key = Prefs.apiKey ?: throw Failure("API key নেই")
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(
-                JSONObject().put("text", "Say this naturally and warmly, like a friendly voice message:\n$text")
+                // Only the words themselves: an instruction here ("Say this naturally…") was
+                // read out loud into the voice message.
+                JSONObject().put("text", text)
             ))))
             .put("generationConfig", JSONObject()
                 .put("responseModalities", JSONArray().put("AUDIO"))

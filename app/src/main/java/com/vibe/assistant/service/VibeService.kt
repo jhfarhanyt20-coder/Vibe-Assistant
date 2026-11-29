@@ -106,6 +106,9 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
         /** Models whose quota ran out, and until when to skip them (this run of the app). */
         private val quotaUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+        /** Tools that need silence or are instant: no "ঠিক আছে" before them. */
+        private val NO_ACK = setOf("answer_call", "reject_call", "end_call", "end_conversation", "phone_status", "find_contact")
+
         private val SCREEN_TOOLS = setOf(
             "do_task", "tap_on", "type_text", "scroll_screen", "whatsapp_message",
             "send_voice_message", "youtube_play",
@@ -145,7 +148,9 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val learnScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var linesAtStart = 0
+    /** The transcript line up to which the conversation has already been learned from. */
+    private var learnMark: com.vibe.assistant.core.Line? = null
+    private var lastLearnAt = 0L
     private lateinit var overlay: OverlayController
     private lateinit var route: AudioRoute
     private lateinit var wake: WakeWord
@@ -176,6 +181,10 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
     @Volatile private var lastActivity = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private val toolJobs = mutableMapOf<String, Job>()
+    /** name+args of tool calls still running: the same call again is refused (no double messages). */
+    private val runningCalls = mutableSetOf<String>()
+    @Volatile private var ackPcm: ByteArray? = null
+    private var ackVoice: String? = null
     /** Screen-working tool calls in flight, id → name, so "stop" can answer each one. */
     private val screenCalls = mutableMapOf<String, String>()
     @Volatile private var apps: List<String> = emptyList()
@@ -404,7 +413,8 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
         }
         VibeBus.status.value = ""
         VibeBus.setState(VState.CONNECTING)
-        linesAtStart = VibeBus.lines.value.size
+        learnMark = VibeBus.lines.value.lastOrNull()
+        lastLearnAt = SystemClock.elapsedRealtime()
 
         // Turn-taking mode for this conversation.
         gate = null
@@ -431,6 +441,7 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
         }
 
         acquireWakeLock()
+        prepareAck()
         route.start()
         speaker = Speaker().also { it.start() }
         val m = Mic { onMic(it) }
@@ -638,6 +649,12 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             val speaking = speaker?.isSpeaking() == true
             if (speaking || toolJobs.isNotEmpty() || held || ringing) lastActivity = now
             if (VibeBus.state.value == VState.SPEAKING && !speaking) VibeBus.setState(VState.LISTENING)
+            // Learn as the conversation goes: Vibe is usually never "finished" talking
+            // (sleep = never), so waiting for the end meant it never learned anything.
+            if (now - lastLearnAt > 3 * 60_000L) {
+                lastLearnAt = now
+                learnNow(final = false)
+            }
             val sleep = Prefs.sleepSeconds
             if (sleep > 0 && ready && now - lastActivity > sleep * 1000L) {
                 VibeBus.action("😴 অনেকক্ষণ চুপ ছিলে, তাই ঘুমিয়ে পড়লাম")
@@ -656,6 +673,7 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
         main.removeCallbacks(tick)
         toolJobs.values.forEach { it.cancel() }
         toolJobs.clear()
+        runningCalls.clear()
         client?.close()
         client = null
         mic?.stop()
@@ -683,10 +701,19 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
         cancelLockNotification()
         VibeBus.setState(VState.OFF)
         VibeBus.event("কথোপকথন শেষ")
-        val all = VibeBus.lines.value
-        val talk = if (all.size > linesAtStart) all.drop(linesAtStart) else all
-        learnScope.launch { com.vibe.assistant.core.Memory.learnFromConversation(talk) }
+        learnNow(final = true)
         if (resumeWake && !inCall && !micBorrowed && Prefs.wakeEnabled && WakeWord.isModelReady(this)) startWake()
+    }
+
+    /** Hands the new part of the transcript to the memory learner. */
+    private fun learnNow(final: Boolean) {
+        val all = VibeBus.lines.value
+        val from = learnMark?.let { m -> all.indexOfLast { it === m } } ?: -1
+        val fresh = if (from >= 0) all.drop(from + 1) else all
+        if (fresh.none { it.role == com.vibe.assistant.core.Role.USER }) return
+        // The newest line may still be growing; it is read again next time.
+        learnMark = if (final) all.lastOrNull() else all.getOrNull(all.size - 2) ?: learnMark
+        learnScope.launch { com.vibe.assistant.core.Memory.learnFromConversation(fresh) }
     }
 
     private fun fail(message: String) {
@@ -783,14 +810,34 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
     override fun onToolCalls(c: GeminiLiveClient, calls: List<GeminiLiveClient.ToolCall>) {
         main.post {
             if (c !== client || !inConversation) return@post
+            // The model often calls a tool before saying anything, and the tool can take
+            // seconds (unlock, making a voice note). Say "ঠিক আছে" at once, in Vibe's own
+            // voice, so you know it heard you.
+            if (measuring && calls.none { it.name in NO_ACK }) {
+                ackPcm?.let { pcm ->
+                    measuring = false
+                    speaker?.enqueue(pcm)
+                    VibeBus.event("উত্তর শুরু: তুমি থামার ${SystemClock.elapsedRealtime() - lastVoiceAt} ms পরে (তাৎক্ষণিক “ঠিক আছে”)")
+                }
+            }
             for (call in calls) {
                 Log.i(TAG, "tool ${call.name} ${call.args}")
                 VibeBus.event("টুল: ${call.name}")
+                val sig = call.name + call.args.toString()
+                if (sig in runningCalls) {
+                    VibeBus.event("একই কাজ আবার চাওয়া হলো — আগেরটাই চলছে, দ্বিতীয়বার করা হলো না")
+                    client?.sendToolResponse(call.id, call.name, JSONObject().put("result",
+                        "ALREADY IN PROGRESS: this exact action is still running from your earlier call. Do NOT call it " +
+                            "again; wait for that result and tell the user only what it says."))
+                    continue
+                }
+                runningCalls += sig
                 val touchesScreen = call.name in SCREEN_TOOLS
                 if (touchesScreen) prepareWarning()
                 val job = scope.launch {
                     if (touchesScreen) {
                         screenCalls[call.id] = call.name
+                        keepScreenOn(true)
                         VibeBus.controllingScreen = true
                         VibeAccessibility.instance?.showShield()
                         updateNotification()
@@ -805,6 +852,7 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
                         if (touchesScreen) {
                             screenCalls.remove(call.id)
                             if (screenCalls.isEmpty()) {
+                                keepScreenOn(false)
                                 VibeBus.controllingScreen = false
                                 VibeAccessibility.instance?.hideShield()
                                 updateNotification()
@@ -817,6 +865,8 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
                     if (live != null && live.ready) live.sendToolResponse(call.id, call.name, result)
                 }
                 toolJobs[call.id] = job
+                // Also when the call is cancelled (stop, interruption), so it can run again later.
+                job.invokeOnCompletion { main.post { runningCalls -= sig } }
             }
         }
     }
@@ -1404,6 +1454,21 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
     private var lastWarnAt = 0L
 
     /** Prepares the warning in Vibe's own voice ahead of time, so it plays instantly. */
+    /** The instant "ঠিক আছে" in the current voice, made once and kept on the phone. */
+    private fun prepareAck() {
+        val voice = Prefs.voice
+        if (ackPcm != null && ackVoice == voice) return
+        val file = java.io.File(filesDir, "ack_$voice.pcm")
+        learnScope.launch {
+            try {
+                val pcm = if (file.exists()) file.readBytes()
+                else com.vibe.assistant.tools.VoiceNote.speak("ঠিক আছে।").also { file.writeBytes(it) }
+                ackPcm = pcm
+                ackVoice = voice
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun prepareWarning() {
         if (warnPcm != null && warnVoice == Prefs.voice) return
         val voice = Prefs.voice
@@ -1543,6 +1608,25 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
                 setReferenceCounted(false)
                 acquire(6 * 60 * 60 * 1000L)
             }
+    }
+
+    private var screenLock: PowerManager.WakeLock? = null
+
+    /** While Vibe taps through a task the screen must not time out and lock itself. */
+    @Suppress("DEPRECATION")
+    private fun keepScreenOn(on: Boolean) {
+        if (on) {
+            if (screenLock?.isHeld == true) return
+            screenLock = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "vibe:task")
+                .apply {
+                    setReferenceCounted(false)
+                    acquire(15 * 60_000L)
+                }
+        } else {
+            screenLock?.let { if (it.isHeld) it.release() }
+            screenLock = null
+        }
     }
 
     private fun releaseWakeLock() {

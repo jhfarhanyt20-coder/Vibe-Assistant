@@ -98,6 +98,13 @@ class ToolRunner(private val ctx: Context, private val host: Host) {
         }
     }
 
+    /** Tools that do their job with the phone still locked (the rest unlock first). */
+    private val WORKS_LOCKED = setOf(
+        "find_contact", "call_contact", "answer_call", "reject_call", "end_call", "send_sms",
+        "phone_status", "unlock_phone", "save_unlock_pin", "remember", "forget", "end_conversation",
+        "media_control", "set_volume", "flashlight",
+    )
+
     private val agent = PhoneAgent(ctx)
 
     private fun ok(msg: String) = JSONObject().put("result", msg)
@@ -147,11 +154,11 @@ class ToolRunner(private val ctx: Context, private val host: Host) {
      * sharing a file) a "Send to Rahim?" confirm. Press, look, and press again —
      * up to three times — until the screen proves it went.
      */
-    private suspend fun ensureSent(acc: VibeAccessibility, pkg: String, goal: String): Boolean {
+    private suspend fun ensureSent(acc: VibeAccessibility, pkg: String, goal: String, name: String? = null): Boolean {
         repeat(3) {
             val pressed = Messaging.pressSend(pkg, 6000)
             acc.settle(600, 2500)
-            val (sent, _) = agent.verify(acc, goal)
+            val (sent, _) = agent.verify(acc, goal, name)
             if (sent) return true
             if (!pressed) return false
         }
@@ -164,17 +171,21 @@ class ToolRunner(private val ctx: Context, private val host: Host) {
      * last one failed) until it is verified done, it truly needs the user, or the
      * user presses Stop. A passing network/quota hiccup waits and tries again.
      */
-    private suspend fun finishByScreen(goal: String): JSONObject {
+    private suspend fun finishByScreen(goal: String, mustSee: String? = null): JSONObject {
         if (VibeAccessibility.instance == null) {
             return err("NOT DONE. " + VibeAccessibility.offReason(ctx))
         }
         // Android 8-10: screenshots come from the screen mirror; ask once (works without it too, text only).
         if (android.os.Build.VERSION.SDK_INT < 30) host.ensureScreenCapture()
+        // The agent always works with the screen shared, so Vibe (and you) see where it got to.
+        if (!VibeBus.screenSharing.value) host.setScreenShare(true)
         var last = ""
         for (round in 1..5) {
             VibeBus.status.value = if (round == 1) "স্ক্রিন দেখে দেখে করছি…" else "আবার চেষ্টা করছি ($round)…"
             val g = withHistory(if (round == 1) goal else "$goal\n(Previous attempt did not finish: ${last.take(200)}. Try a different way.)")
-            last = agent.run(g, maxSteps = 25) { note -> VibeBus.status.value = note }
+            last = agent.run(g, maxSteps = 25, ready = { !host.isLocked() || host.ensureUnlocked() }, mustSee = mustSee) { note ->
+                VibeBus.status.value = note
+            }
             if (last.startsWith("done") || last.startsWith("need_user") || last.startsWith("stopped")) break
             if (last.startsWith("error")) {
                 if ("API key" in last || "স্ক্রিন কন্ট্রোল বন্ধ" in last) break
@@ -194,6 +205,9 @@ class ToolRunner(private val ctx: Context, private val host: Host) {
     }
 
     suspend fun run(name: String, a: JSONObject): JSONObject = withContext(Dispatchers.Default) {
+        // Lock first, always: a task done "behind" the lock screen does nothing, and must
+        // never be reported as done. Only what really works while locked skips this.
+        if (name !in WORKS_LOCKED) unlocked()?.let { return@withContext it }
         when (name) {
             "find_contact" -> {
                 val list = try {
@@ -312,7 +326,7 @@ class ToolRunner(private val ctx: Context, private val host: Host) {
                     ?: return@withContext finishByScreen(goal)
                 val acc = VibeAccessibility.instance
                     ?: return@withContext ok("NOT SENT YET: opened ${t.name}'s WhatsApp chat with the message typed. Screen control is off, so the user must tap Send.")
-                if (ensureSent(acc, pkg, goal)) return@withContext ok("VERIFIED: sent to ${t.name} on WhatsApp — it shows in the chat.")
+                if (ensureSent(acc, pkg, goal, t.name)) return@withContext ok("VERIFIED: sent to ${t.name} on WhatsApp — it shows in the chat.")
                 // Shortcut didn't prove itself: do it by looking at the screen.
                 finishByScreen(goal)
             }
@@ -349,10 +363,10 @@ class ToolRunner(private val ctx: Context, private val host: Host) {
                     ?: return@withContext ok("NOT SENT YET: the voice message is open in $app; screen control is off, so the user must pick ${t.name} and tap Send.")
                 val goal = "An audio file (a voice message) is being shared in $app. Send it to ${t.name}: " +
                     "pick ${t.name} if a contact list is shown, tap Send, and make sure the audio appears as sent in ${t.name}'s chat."
-                if (pkg != null && pkg in Messaging.WHATSAPP && ensureSent(acc, pkg, goal)) {
+                if (pkg != null && pkg in Messaging.WHATSAPP && ensureSent(acc, pkg, goal, t.name)) {
                     return@withContext ok("VERIFIED: the voice message was sent to ${t.name} — it shows in the chat.")
                 }
-                finishByScreen(goal)
+                finishByScreen(goal, mustSee = t.name)
             }
 
             "share_screen" -> {

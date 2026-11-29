@@ -52,7 +52,8 @@ object ToolSpecs {
             fn("send_voice_message", "Record the message in YOUR (Vibe's) voice and send it as a voice message, " +
                 "on WhatsApp by default. First confirmed=false for the read-back, then confirmed=true after a yes.",
                 obj("to" to str("Contact name or phone number"),
-                    "message" to str("What the voice message should say, in the user's language"),
+                    "message" to str("EXACTLY the words the user said to send, word for word, in their language. " +
+                        "Add nothing (no greeting, no 'this is a message from'), change nothing."),
                     "app" to enum("Which app", "whatsapp", "telegram", "messenger", "other"),
                     "confirmed" to bool("User has confirmed recipient and text"),
                     required = listOf("to", "message", "confirmed"))),
@@ -108,24 +109,10 @@ object ToolSpecs {
                 "receiving the phone screen as images whenever it changes, so you can watch and talk about it. " +
                 "Turn on when the user says 'আমার স্ক্রিন দেখো' / 'স্ক্রিন শেয়ার'; off when they say stop.",
                 obj("on" to bool("true = start, false = stop"), required = listOf("on")))
-            list += fn("tap_on", "Tap something on the screen, described by its name or look " +
-                "(e.g. 'Send', 'the search icon', 'blue Install button', 'first video'). Vibe finds the real control " +
-                "and taps its centre; afterwards you get a fresh screenshot. Use for step-by-step control the user directs.",
-                obj("target" to str("What to tap, as it appears on screen"),
-                    "long_press" to bool("Press and hold instead of a tap"),
-                    required = listOf("target")))
-            list += fn("type_text", "Type text into a field on the screen (the focused one, or the one named in 'into').",
-                obj("text" to str("Exact text to type"),
-                    "into" to str("Optional: which field, e.g. 'search box', 'Message'"),
-                    "submit" to bool("Press enter/search after typing"),
-                    required = listOf("text")))
-            list += fn("scroll_screen", "Scroll or swipe the screen.",
-                obj("direction" to enum("Which way the content moves into view", "down", "up", "left", "right"),
-                    required = listOf("direction")))
-            list += fn("read_screen", "Read the text and buttons currently on the screen.")
-            list += fn("do_task", "Do a multi-step task inside apps by reading the screen and tapping/typing, " +
-                "e.g. 'send \"I am coming\" to Rahim on WhatsApp' or 'turn on dark mode'. " +
-                "Give a complete, specific goal. Returns what was done.",
+            list += fn("do_task", "The ONLY way to do anything inside apps: Vibe's screen agent opens, taps, types, " +
+                "scrolls and checks the screen itself (with the screen shared), for whole jobs and single steps alike — " +
+                "e.g. 'send \"I am coming\" to Rahim on Messenger', 'scroll down', 'open the second video'. " +
+                "Give a complete, specific goal. Returns what was done (VERIFIED) or why not.",
                 obj("goal" to str("The full goal, with names and exact text"), required = listOf("goal")))
         }
         return JSONArray(list)

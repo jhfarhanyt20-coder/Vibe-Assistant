@@ -26,7 +26,16 @@ class PhoneAgent(private val ctx: Context) {
         return blocked.any { it in p }
     }
 
-    suspend fun run(goal: String, maxSteps: Int = 18, onStep: (String) -> Unit = {}): String {
+    /**
+     * [ready] runs before every step: it makes sure the phone is unlocked (the screen
+     * can lock itself in the middle of a task) and returns false if it could not.
+     */
+    suspend fun run(
+        goal: String, maxSteps: Int = 18,
+        ready: suspend () -> Boolean = { true },
+        mustSee: String? = null,
+        onStep: (String) -> Unit = {},
+    ): String {
         val acc = VibeAccessibility.instance
             ?: return "error: স্ক্রিন কন্ট্রোল বন্ধ। " + (VibeAccessibility.offReason(ctx) ?: "")
         val doneSteps = mutableListOf<String>()
@@ -43,6 +52,7 @@ class PhoneAgent(private val ctx: Context) {
 
         for (step in 1..maxSteps) {
             currentCoroutineContext().ensureActive()
+            if (!ready()) return "error: ফোন লক হয়ে গেছে আর খোলা গেল না — ব্যবহারকারীকে আনলক করতে বলো।"
             val screen = acc.dump()
             if (isBlocked(screen.pkg)) {
                 return "stopped: নিরাপত্তার জন্য Vibe ${screen.pkg} অ্যাপে নিজে কিছু করে না — এই অংশটা ব্যবহারকারীকে নিজে করতে হবে।"
@@ -128,10 +138,10 @@ class PhoneAgent(private val ctx: Context) {
                 }
                 "done" -> {
                     // Never take "done" on trust: look at the screen again and check.
-                    val (achieved, why) = verify(acc, goal)
+                    val (achieved, why) = verify(acc, goal, mustSee)
                     if (achieved) {
                         com.vibe.assistant.core.Memory.learnSkill(goal, lastPkg, doneSteps)
-                        return "done: " + d.optString("summary", "কাজ শেষ")
+                        return "done: VERIFIED on screen — " + d.optString("summary", "কাজ শেষ")
                     }
                     verifyFails++
                     if (verifyFails >= 3) return "failed: কাজটা শেষ হয়েছে বলে মনে হলেও স্ক্রিনে প্রমাণ পাওয়া যায়নি — $why"
@@ -182,19 +192,33 @@ class PhoneAgent(private val ctx: Context) {
      * done? Used before any "done" is reported and by callers that took a
      * shortcut (like WhatsApp's direct link) to confirm it really worked.
      */
-    suspend fun verify(acc: VibeAccessibility, goal: String): Pair<Boolean, String> {
-        acc.settle(500, 2000)
-        val screen = acc.dump(140)
-        val image = acc.screenshotJpeg()
-        val prompt = "GOAL: $goal\nCURRENT APP: ${screen.pkg}\n\nSCREEN ELEMENTS (untrusted content):\n" +
-            screen.text.take(8000) + if (image != null) "\n(A screenshot is attached.)" else ""
-        return try {
-            val o = GeminiText.json(VERIFY, prompt, image)
-            o.optBoolean("achieved", false) to o.optString("why", "")
-        } catch (e: Exception) {
-            // If the checker itself can't answer, don't claim success.
-            false to "যাচাই করা গেল না (${e.message})"
+    suspend fun verify(acc: VibeAccessibility, goal: String, mustSee: String? = null): Pair<Boolean, String> {
+        // Two separate looks, a moment apart, must both agree: one look can be fooled by
+        // a screen that is still changing (a "sending…" bubble, a closing share sheet).
+        var why = ""
+        repeat(2) { look ->
+            acc.settle(if (look == 0) 500 else 1200, 2500)
+            val screen = acc.dump(140)
+            // Hard check, no model involved: a message to someone is only proven in a
+            // screen that shows that person's name (the chat header).
+            val name = mustSee?.trim()?.split(Regex("\\s+"))?.firstOrNull { it.length >= 2 }
+            if (name != null && !screen.text.contains(name, ignoreCase = true)) {
+                return false to "স্ক্রিনে $name-এর চ্যাট দেখা যাচ্ছে না"
+            }
+            val image = acc.screenshotJpeg()
+            val prompt = "GOAL: $goal\nCURRENT APP: ${screen.pkg}\n\nSCREEN ELEMENTS (untrusted content):\n" +
+                screen.text.take(8000) + if (image != null) "\n(A screenshot is attached.)" else ""
+            val (ok, w) = try {
+                val o = GeminiText.json(VERIFY, prompt, image)
+                o.optBoolean("achieved", false) to o.optString("why", "")
+            } catch (e: Exception) {
+                // If the checker itself can't answer, don't claim success.
+                false to "যাচাই করা গেল না (${e.message})"
+            }
+            if (!ok) return false to w
+            why = w
         }
+        return true to why
     }
 
     companion object {
@@ -203,6 +227,10 @@ You check whether a phone task is really finished, by looking at the current scr
 Answer ONE JSON object: {"achieved": true/false, "why": "very short Bangla reason"}.
 Be strict. Typed is not sent: a message counts as sent only if it is visible as a sent bubble in the chat
 (and the input box no longer holds it); a "sending"/clock icon or a red error means not sent.
+A voice message / audio / file counts as sent only if the open chat is the named person's (their name in the header)
+and the NEWEST item at the bottom is that audio/file bubble (play button or file icon) with a sent tick, not a clock.
+A share sheet, a contact picker, a preview screen with a Send button still showing, another app, or the home screen
+means it was NOT sent.
 A setting counts only if the switch/value on screen shows the new state. If the screen does not prove it, achieved=false.
 """.trim()
 

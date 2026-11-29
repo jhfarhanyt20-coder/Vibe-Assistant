@@ -160,20 +160,25 @@ object Memory {
 
     /**
      * Reads the conversation and keeps anything worth remembering long-term.
-     * Runs in the background after the conversation ends; failures are silent.
+     * Runs in the background every few minutes and when the conversation ends; failures are silent.
      */
     suspend fun learnFromConversation(lines: List<Line>) {
-        val talk = lines.filter { it.role != Role.ACTION }
-        if (talk.count { it.role == Role.USER } < 2) return
-        val transcript = talk.takeLast(40).joinToString("\n") {
-            (if (it.role == Role.USER) "User: " else "Vibe: ") + it.text.take(400)
+        if (lines.none { it.role == Role.USER }) return
+        val transcript = lines.takeLast(50).joinToString("\n") {
+            when (it.role) {
+                Role.USER -> "User: "
+                Role.VIBE -> "Vibe: "
+                Role.ACTION -> "Vibe did: "
+            } + it.text.take(400)
         }
         val known = synchronized(this) { facts.takeLast(80).joinToString("\n") { "- " + it.text } }
         val sys = """
 You maintain a personal assistant's long-term memory about its user.
 From the conversation, extract only DURABLE facts worth remembering for future conversations:
 the user's name, family/friends and who they are, preferences and dislikes, habits and routines,
-work/study, important dates, places, recurring requests (e.g. "usually asks for Arijit Singh songs at night").
+work/study, important dates, places, recurring requests (e.g. "usually asks for Arijit Singh songs at night"),
+which apps and people they use most (from the "Vibe did" lines), and every correction or standing instruction
+about how Vibe should behave ("don't ask before sending", "call Ma on SIM 2", "speak shorter").
 Do NOT store one-off small talk, the current weather, or anything already known.
 Never store passwords, PINs, OTPs, card or bank numbers.
 Write each fact as one short sentence in the same language the user used (Bangla is fine).
