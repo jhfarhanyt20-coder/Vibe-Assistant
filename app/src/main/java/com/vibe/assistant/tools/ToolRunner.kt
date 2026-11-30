@@ -101,7 +101,7 @@ class ToolRunner(private val ctx: Context, private val host: Host) {
     /** Tools that do their job with the phone still locked (the rest unlock first). */
     private val WORKS_LOCKED = setOf(
         "find_contact", "call_contact", "answer_call", "reject_call", "end_call", "send_sms",
-        "phone_status", "unlock_phone", "save_unlock_pin", "remember", "forget", "end_conversation",
+        "phone_status", "unlock_phone", "save_unlock_pin", "remember", "forget", "end_conversation", "change_setting",
         "media_control", "set_volume", "flashlight",
     )
 
@@ -193,6 +193,103 @@ class ToolRunner(private val ctx: Context, private val host: Host) {
         VibeBus.status.value = ""
         rememberTask(goal, last)
         return res(last)
+    }
+
+    /**
+     * Vibe's own settings, changed by voice — only because the user said so ("সেটিংস থেকে চালু করে নাও").
+     * Secrets (API keys, PIN) and self-unlock are never changed this way.
+     */
+    private fun changeSetting(key: String, value: String): JSONObject {
+        val v = value.trim().lowercase()
+        val on = v in setOf("on", "true", "yes", "1", "চালু", "অন", "হ্যাঁ")
+        val off = v in setOf("off", "false", "no", "0", "বন্ধ", "অফ", "না")
+        fun bool(get: () -> Boolean, set: (Boolean) -> Unit, label: String, later: Boolean = false): JSONObject {
+            if (!on && !off) return err("Say on or off for $label.")
+            set(on)
+            VibeBus.event("সেটিং বদলানো হলো: $label → ${if (on) "চালু" else "বন্ধ"}")
+            return ok("VERIFIED: $label is now ${if (get()) "ON" else "OFF"}." +
+                if (later) " It takes effect from the next conversation (or after মিউট → হেই Vibe)." else "")
+        }
+        return when (key) {
+            "list" -> ok(JSONObject()
+                .put("google_search", Prefs.googleSearch).put("barge_in", Prefs.bargeIn)
+                .put("near_voice", Prefs.nearVoice).put("near_voice_strong", Prefs.nearVoiceStrong)
+                .put("show_transcript", Prefs.showTranscript).put("overlay", Prefs.overlayEnabled)
+                .put("lock_screen_show", Prefs.lockScreenShow).put("call_announce", Prefs.callAnnounce)
+                .put("ask_before_send", Prefs.askBeforeSend).put("push_to_talk", Prefs.pushToTalk)
+                .put("volume_key_talk", Prefs.pttVolumeKey).put("auto_update", Prefs.autoUpdate)
+                .put("talk_only", Prefs.talkOnly).put("wake_word", Prefs.wakeEnabled)
+                .put("custom_agent", Prefs.agentCustomOn).put("call_sim", Prefs.callSim)
+                .put("sleep_minutes", Prefs.sleepSeconds / 60).put("voice", Prefs.voice)
+                .put("model", Prefs.model.removePrefix("models/"))
+                .put("screen_control_accessibility", VibeAccessibility.instance != null)
+                .toString())
+            "google_search" -> bool({ Prefs.googleSearch }, { Prefs.googleSearch = it }, "Google Search", later = true)
+            "barge_in" -> bool({ Prefs.bargeIn }, { Prefs.bargeIn = it }, "cutting in while Vibe talks", later = true)
+            "near_voice" -> bool({ Prefs.nearVoice }, { Prefs.nearVoice = it }, "only the near voice", later = true)
+            "near_voice_strong" -> bool({ Prefs.nearVoiceStrong }, { Prefs.nearVoiceStrong = it }, "strict near voice", later = true)
+            "show_transcript" -> bool({ Prefs.showTranscript }, { Prefs.showTranscript = it }, "showing the words on screen")
+            "lock_screen_show" -> bool({ Prefs.lockScreenShow }, { Prefs.lockScreenShow = it }, "showing on the lock screen")
+            "call_announce" -> bool({ Prefs.callAnnounce }, { Prefs.callAnnounce = it }, "announcing calls")
+            "ask_before_send" -> bool({ Prefs.askBeforeSend }, { Prefs.askBeforeSend = it }, "asking before sending", later = true)
+            "push_to_talk" -> bool({ Prefs.pushToTalk }, { Prefs.pushToTalk = it }, "push-to-talk", later = true)
+            "volume_key_talk" -> bool({ Prefs.pttVolumeKey }, { Prefs.pttVolumeKey = it }, "hold volume-down to talk")
+            "auto_update" -> bool({ Prefs.autoUpdate }, { Prefs.autoUpdate = it }, "automatic updates")
+            "talk_only" -> bool({ Prefs.talkOnly }, { Prefs.talkOnly = it }, "talk only (no phone control)", later = true)
+            "custom_agent" -> bool({ Prefs.agentCustomOn }, { Prefs.agentCustomOn = it }, "the custom screen-task AI")
+            "overlay" -> {
+                val r = bool({ Prefs.overlayEnabled }, { Prefs.overlayEnabled = it }, "the floating button")
+                if (on && !android.provider.Settings.canDrawOverlays(ctx)) {
+                    DeviceActions.launch(ctx, android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:${ctx.packageName}")))
+                    return ok("The floating button is switched on, but Android's \"show over other apps\" permission is " +
+                        "off — its settings page is open now; the user must turn on Vibe there.")
+                }
+                com.vibe.assistant.service.VibeService.send(ctx, com.vibe.assistant.service.VibeService.A_ENSURE)
+                r
+            }
+            "wake_word" -> {
+                if (on && !com.vibe.assistant.wake.WakeWord.isModelReady(ctx)) {
+                    return err("The \"হেই Vibe\" model is not downloaded yet — the user must open the Vibe app once (with internet).")
+                }
+                bool({ Prefs.wakeEnabled }, { Prefs.wakeEnabled = it }, "\"হেই Vibe\"")
+            }
+            "call_sim" -> {
+                val n = v.filter { it.isDigit() }.toIntOrNull()?.takeIf { it in 0..2 }
+                    ?: return err("call_sim must be 0 (ask), 1 or 2.")
+                Prefs.callSim = n
+                VibeBus.event("সেটিং বদলানো হলো: কল SIM → ${if (n == 0) "ফোন যা বলে" else "SIM $n"}")
+                ok("VERIFIED: calls now go out on ${if (n == 0) "whatever the phone asks" else "SIM $n"}.")
+            }
+            "sleep_minutes" -> {
+                val n = v.filter { it.isDigit() }.toIntOrNull()?.takeIf { it in 0..60 } ?: return err("Give minutes, 0 = never.")
+                Prefs.sleepSeconds = n * 60
+                VibeBus.event("সেটিং বদলানো হলো: চুপ থাকলে বন্ধ → ${if (n == 0) "কখনো না" else "$n মিনিট"}")
+                ok("VERIFIED: the conversation now closes after ${if (n == 0) "never" else "$n minutes of silence"}.")
+            }
+            "voice" -> {
+                val voice = com.vibe.assistant.data.VOICES.firstOrNull { it.name.equals(value.trim(), ignoreCase = true) }
+                    ?: return err("Unknown voice. Voices: " + com.vibe.assistant.data.VOICES.joinToString { it.name })
+                Prefs.voice = voice.name
+                VibeBus.event("সেটিং বদলানো হলো: কণ্ঠ → ${voice.name}")
+                ok("VERIFIED: the voice is now ${voice.name}; it is heard from the next conversation (or after মিউট → হেই Vibe).")
+            }
+            "model" -> {
+                val want = value.trim().removePrefix("models/")
+                val m = Prefs.liveModels.firstOrNull { it.removePrefix("models/").equals(want, ignoreCase = true) }
+                    ?: return err("Not available on this key. Models: " + Prefs.liveModels.joinToString { it.removePrefix("models/") })
+                Prefs.model = m
+                VibeBus.event("সেটিং বদলানো হলো: মডেল → ${m.removePrefix("models/")}")
+                ok("VERIFIED: the Live model is now ${m.removePrefix("models/")}, from the next conversation.")
+            }
+            "screen_control_accessibility" -> {
+                // Android lets only the user switch an accessibility service on — no app can do it for itself.
+                DeviceActions.launch(ctx, android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                ok("NOT DONE BY VIBE: Android allows only the user to switch Accessibility on. Its settings page is open now — " +
+                    "tell the user to tap Vibe there and turn it ON (if it already shows ON, turn it OFF and ON again).")
+            }
+            else -> err("Unknown setting '$key'. Use change_setting with setting=list to see them all.")
+        }
     }
 
     private suspend fun unlocked(): JSONObject? {
@@ -520,6 +617,8 @@ class ToolRunner(private val ctx: Context, private val host: Host) {
                 host.ensureUnlocked() -> ok("unlocked")
                 else -> err("The user did not unlock the phone yet. Ask them to unlock with fingerprint, face or PIN.")
             }
+
+            "change_setting" -> changeSetting(a.optString("setting"), a.optString("value"))
 
             "remember" -> {
                 val f = a.optString("fact")

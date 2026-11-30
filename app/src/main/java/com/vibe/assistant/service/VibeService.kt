@@ -106,6 +106,17 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
         /** Models whose quota ran out, and until when to skip them (this run of the app). */
         private val quotaUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+        /** Labels of Android's "start screen sharing?" dialog, in English and Bangla. */
+        private val CONSENT_TICK = listOf("Don't show again", "Don’t show again", "আবার দেখাবেন না", "আর দেখাবেন না")
+        private val CONSENT_WHOLE = listOf("Entire screen", "Share entire screen", "পুরো স্ক্রিন", "সম্পূর্ণ স্ক্রিন")
+        private val CONSENT_START = listOf(
+            "Start now", "Start", "Share screen", "Next", "এখনই শুরু করুন", "শুরু করুন", "এখন শুরু করুন",
+            "স্ক্রিন শেয়ার করুন", "পরবর্তী",
+        )
+
+        internal val MUTE = Regex("মিউট|\\bmute\\b|চুপ (কর|থাক|হ)|চুপচাপ থাক|বন্ধ হয়ে যাও|বন্ধ হও|ঘুমাও|ঘুমিয়ে পড়|sleep now|be quiet")
+        internal val MUTE_NOT = Regex("ফোন|মোবাইল|ভলিউম|সাউন্ড|রিং|গান|ভিডিও|কল|মেসেজ|নোটিফিকেশন|ইউটিউব|whatsapp|youtube|phone|volume|video")
+
         /** Tools that need silence or are instant: no "ঠিক আছে" before them. */
         private val NO_ACK = setOf("answer_call", "reject_call", "end_call", "end_conversation", "phone_status", "find_contact")
 
@@ -805,12 +816,45 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
     override fun onTurnComplete(c: GeminiLiveClient) {
         // The dropped reply has ended; the next reply (to what you said) plays normally.
         if (c === client) dropReply = false
+        main.post { if (c === client) heardThisTurn = "" }
         main.post { if (c === client) VibeBus.closeTurn() }
     }
 
     override fun onInputText(c: GeminiLiveClient, text: String) {
         lastActivity = SystemClock.elapsedRealtime()
-        main.post { if (c === client) VibeBus.append(Role.USER, text) }
+        main.post {
+            if (c !== client) return@post
+            VibeBus.append(Role.USER, text)
+            heardThisTurn = (heardThisTurn + text).takeLast(120)
+            if (isMuteCommand(heardThisTurn)) muteNow()
+        }
+    }
+
+    /** What you said since Vibe last spoke — to catch "মিউট হয়ে যাও" at once. */
+    private var heardThisTurn = ""
+
+    /**
+     * "মিউট হও / চুপ করো / বন্ধ হয়ে যাও / ঘুমাও": a short sentence that tells VIBE to be quiet —
+     * not "ফোন মিউট করো" or "গান বন্ধ করো", which are jobs for the phone.
+     */
+    private fun isMuteCommand(said: String): Boolean {
+        val s = said.lowercase().trim()
+        if (s.length > 60) return false
+        if (MUTE_NOT.containsMatchIn(s)) return false
+        return MUTE.containsMatchIn(s)
+    }
+
+    /** Go quiet now; "হেই Vibe" opens the conversation again. */
+    private fun muteNow() {
+        if (!inConversation) return
+        heardThisTurn = ""
+        VibeBus.event("মিউট — “হেই Vibe” বললে আবার কথা বলবে")
+        VibeBus.action("🔇 মিউট")
+        // Unmuting needs the wake word: make sure it will be listening.
+        if (!Prefs.wakeEnabled && WakeWord.isModelReady(this)) Prefs.wakeEnabled = true
+        speaker?.flush()
+        ackPcm?.let { speaker?.enqueue(it) }
+        endConversationSoon()
     }
 
     override fun onOutputText(c: GeminiLiveClient, text: String) {
@@ -1222,10 +1266,26 @@ class VibeService : Service(), GeminiLiveClient.Listener, ToolRunner.Host {
             val wait = kotlinx.coroutines.CompletableDeferred<Boolean>()
             projectionWait = wait
             withContext(Dispatchers.Main) {
-                VibeBus.action("📱 স্ক্রিন দেখার অনুমতি দাও — “Start now / এখনই শুরু করুন” চাপো")
+                VibeBus.action("📱 স্ক্রিন দেখার অনুমতি চালু করছি…")
                 DeviceActions.launch(this@VibeService, Intent(this@VibeService, com.vibe.assistant.ui.ProjectionActivity::class.java))
             }
+            // Vibe presses Android's "Start now" itself, like a person would: first "don't show
+            // again" (Android 8/9 then stops asking), then "entire screen" (Android 14+), then start.
+            val presser = scope.launch(Dispatchers.Default) {
+                repeat(30) {
+                    delay(400)
+                    val acc = VibeAccessibility.instance ?: return@launch
+                    acc.pressSystemButton(CONSENT_TICK)?.let { VibeBus.event("স্ক্রিন শেয়ার: “$it” চাপলাম") }
+                    acc.pressSystemButton(CONSENT_WHOLE)?.let { VibeBus.event("স্ক্রিন শেয়ার: “$it” বাছলাম"); delay(500) }
+                    acc.pressSystemButton(CONSENT_START)?.let {
+                        VibeBus.event("স্ক্রিন শেয়ার: “$it” নিজে চাপলাম")
+                        return@launch
+                    }
+                }
+                VibeBus.action("📱 “Start now / এখনই শুরু করুন” চাপো")
+            }
             val ok = kotlinx.coroutines.withTimeoutOrNull(45_000) { wait.await() } ?: false
+            presser.cancel()
             projectionWait = null
             if (!ok) return false
         }

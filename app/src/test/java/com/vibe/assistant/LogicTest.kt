@@ -152,6 +152,18 @@ class LogicTest {
         }
     }
 
+    @Test fun muteCommandsAreTellingVibeNotThePhone() {
+        val mute = com.vibe.assistant.service.VibeService.MUTE
+        val not = com.vibe.assistant.service.VibeService.MUTE_NOT
+        fun isMute(s: String) = mute.containsMatchIn(s.lowercase()) && !not.containsMatchIn(s.lowercase())
+        for (s in listOf("তুমি মিউট হয়ে যাও", "চুপ করো", "এখন চুপ থাকো", "বন্ধ হয়ে যাও", "ঘুমাও", "mute")) {
+            assertTrue("should mute: $s", isMute(s))
+        }
+        for (s in listOf("ফোন মিউট করো", "গান বন্ধ করো", "ভলিউম মিউট করো", "ইউটিউব বন্ধ করো", "রহিমকে কল দাও")) {
+            assertFalse("should NOT mute: $s", isMute(s))
+        }
+    }
+
     @Test fun longJobsRunInTheBackgroundOnly() {
         val all = ToolSpecs.all(true, background = true)
         val behavior = (0 until all.length()).associate {

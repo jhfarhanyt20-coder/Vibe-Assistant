@@ -10,8 +10,8 @@ android {
         applicationId = "com.vibe.assistant"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.8.7"
+        versionCode = 21
+        versionName = "0.8.8"
     }
 
     buildTypes {

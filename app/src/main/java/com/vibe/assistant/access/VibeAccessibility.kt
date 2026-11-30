@@ -710,6 +710,36 @@ class VibeAccessibility : AccessibilityService() {
 
     // ── Finding a control by what it is called (Mark-LVII's rule) ───────────
 
+    /**
+     * Presses a button of Android's own "start screen sharing?" dialog (System UI), matched
+     * by its exact label. Only system windows are searched, never an app's screen.
+     * Returns the label pressed, or null.
+     */
+    fun pressSystemButton(labels: List<String>): String? {
+        val want = labels.map { fold(it) }
+        for (root in allRoots()) {
+            val pkg = root.packageName?.toString().orEmpty()
+            if (pkg != "com.android.systemui" && pkg != "android" && !pkg.contains("permission") &&
+                !pkg.contains("securitycenter")
+            ) continue
+            var hit: AccessibilityNodeInfo? = null
+            var hitLabel = ""
+            walkAll(root) { n ->
+                if (hit != null || !n.isVisibleToUser || !n.isEnabled) return@walkAll
+                val name = fold((n.text ?: n.contentDescription)?.toString() ?: return@walkAll)
+                val i = want.indexOf(name)
+                if (i >= 0) {
+                    hit = n
+                    hitLabel = labels[i]
+                }
+            }
+            val h = hit ?: continue
+            if (h.isCheckable && h.isChecked) return null // a tick that is already on: nothing to do
+            if (tap(h)) return hitLabel
+        }
+        return null
+    }
+
     private fun fold(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKD)
         .replace(Regex("\\p{M}+"), "").lowercase().replace(Regex("\\s+"), " ").trim()
 

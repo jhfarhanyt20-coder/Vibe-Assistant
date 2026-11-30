@@ -100,6 +100,15 @@ object ToolSpecs {
             fn("save_unlock_pin", "Save the phone's lock-screen PIN that the user just told you, so Vibe can unlock " +
                 "the phone itself later. Stored encrypted on the phone, never in memory. Never repeat the PIN aloud.",
                 obj("pin" to str("The digits of the PIN"), required = listOf("pin"))),
+            fn("change_setting", "Change one of Vibe's OWN settings — only when the user tells you to (\"সেটিংস থেকে " +
+                "চালু করে নাও\", \"Search বন্ধ করো\") or says yes after you suggested it. setting=list shows all current values. " +
+                "API keys, the PIN and self-unlock can't be changed by voice.",
+                obj("setting" to enum("Which setting", "list", "google_search", "barge_in", "near_voice", "near_voice_strong",
+                    "show_transcript", "overlay", "lock_screen_show", "call_announce", "ask_before_send", "push_to_talk",
+                    "volume_key_talk", "auto_update", "talk_only", "custom_agent", "wake_word", "call_sim",
+                    "sleep_minutes", "voice", "model", "screen_control_accessibility"),
+                    "value" to str("on / off, a number (call_sim 0-2, sleep_minutes), a voice name, or a model id"),
+                    required = listOf("setting"))),
             fn("remember", "Save a durable fact about the user to long-term memory.",
                 obj("fact" to str("One short sentence"),
                     "category" to enum("Kind", "name", "people", "likes", "habits", "work", "dates", "places", "other"),
